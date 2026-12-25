@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "routes/**"
+      - "test/**"
+      - "supabase/**"
       - "server.js"
       - "index.js"
       - "package.json"
@@ -36,3 +38,6 @@ jobs:
 
       - name: Check AI route syntax
         run: node --check routes/ai.js
+
+      - name: Test scan quota
+        run: node --test test/scanQuota.test.js
