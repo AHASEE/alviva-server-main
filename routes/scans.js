@@ -31,9 +31,6 @@ router.post(
   scanLimiter,
   async (req, res) => {
     try {
-      const timezone =
-        getTimezone(req);
-
       const {
         food_name,
         calories,
@@ -151,8 +148,7 @@ router.post(
       const quota =
         await getDailyScanUsage(
           supabase,
-          req.user.id,
-          timezone
+          req.user.id
         );
 
       return res.status(201).json({
@@ -258,8 +254,7 @@ router.get(
       const quota =
         await getDailyScanUsage(
           supabase,
-          req.user.id,
-          timezone
+          req.user.id
         );
 
       return res.json({

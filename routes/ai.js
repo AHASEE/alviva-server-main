@@ -3,10 +3,11 @@ const { createClient } = require('@supabase/supabase-js');
 
 const verifyToken = require('./middleware/verifyToken');
 const { aiLimiter } = require('./middleware/rateLimit');
-const { getTimezone } = require('./utils/timezone');
+const { randomUUID } = require('node:crypto');
 const {
-  getDailyScanUsage,
-  consumeDailyScan,
+  reserveDailyScan,
+  completeDailyScan,
+  releaseDailyScan,
 } = require('./utils/scanQuota');
 
 const router = express.Router();
@@ -141,26 +142,8 @@ router.post(
   verifyToken,
   aiLimiter,
   async (req, res) => {
+    let pendingReservation = null;
     try {
-      const timezone =
-        getTimezone(req);
-
-      const quota =
-        await getDailyScanUsage(
-          supabase,
-          req.user.id,
-          timezone
-        );
-
-      if (quota.remaining <= 0) {
-        return res.status(429).json({
-          success: false,
-          code: 'DAILY_SCAN_LIMIT_REACHED',
-          error:
-            'You have used all 5 free scans for today. Your free scan allowance resets tomorrow.',
-          quota,
-        });
-      }
 
       if (!GROQ_API_KEY) {
         console.error('GROQ_API_KEY is missing');
@@ -210,10 +193,27 @@ router.post(
         });
       }
 
+      // Reserve before any billable AI request. The database serializes this
+      // across requests and server instances, independent of device timezone.
+      pendingReservation = randomUUID();
+      const reservation = await reserveDailyScan(
+        supabase, req.user.id, pendingReservation
+      );
+      if (!reservation.accepted) {
+        pendingReservation = null;
+        return res.status(429).json({
+          success: false,
+          code: 'DAILY_SCAN_LIMIT_REACHED',
+          error: 'You have used or reserved all 5 free scans. Your allowance resets at midnight UTC.',
+          quota: reservation.quota,
+        });
+      }
+
       const response = await fetch(
         'https://api.groq.com/openai/v1/chat/completions',
         {
           method: 'POST',
+          signal: AbortSignal.timeout(45_000),
 
           headers: {
             'Content-Type': 'application/json',
@@ -277,12 +277,10 @@ router.post(
         });
       }
 
-      const updatedQuota =
-        await consumeDailyScan(
-          supabase,
-          req.user.id,
-          timezone
-        );
+      const updatedQuota = await completeDailyScan(
+        supabase, req.user.id, pendingReservation
+      );
+      pendingReservation = null;
 
       return res.json({
         success: true,
@@ -299,6 +297,16 @@ router.post(
         success: false,
         error: 'Unable to identify food',
       });
+    } finally {
+      // Failed, timed-out or invalid AI responses do not consume the free slot.
+      // Expiration recovers a reservation even if this process crashes.
+      if (pendingReservation) {
+        try {
+          await releaseDailyScan(supabase, req.user.id, pendingReservation);
+        } catch (error) {
+          console.error('Unable to release scan reservation:', error.message);
+        }
+      }
     }
   }
 );
